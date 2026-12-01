@@ -56,8 +56,8 @@ export default function Register() {
       return;
     }
 
-    if (password.length < 6) {
-      setError("Le mot de passe doit contenir au moins 6 caractères.");
+    if (password.length < 8) {
+      setError("Le mot de passe doit contenir au moins 8 caractères.");
       return;
     }
 
@@ -242,7 +242,7 @@ export default function Register() {
             className="input"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="6 caractères minimum"
+            placeholder="8 caractères minimum"
             disabled={loading}
           />
         </div>
@@ -260,6 +260,13 @@ export default function Register() {
             </>
           )}
         </button>
+        <p className="text-center text-xs text-slate-500">
+          En créant un compte, vous acceptez le traitement de vos données décrit dans la{" "}
+          <Link to="/confidentialite" className="font-medium text-brand-600 hover:text-brand-700">
+            politique de confidentialité
+          </Link>
+          .
+        </p>
       </form>
     </AuthLayout>
   );

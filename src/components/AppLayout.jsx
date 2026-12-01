@@ -12,13 +12,9 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { Avatar, Logo, Spinner } from "./ui";
+import { isCompanyLead, roleLabel } from "../utils/roles";
+import VerifyEmailBanner from "./VerifyEmailBanner";
 
-function roleLabel(user) {
-  if (user?.accountType === "solo") return "Compte solo";
-  if (user?.role === "admin") return "Administrateur";
-  if (user?.role === "manager") return "Manager";
-  return "Employé";
-}
 
 function NavItem({ to, icon: Icon, children }) {
   return (
@@ -99,6 +95,15 @@ function SidebarContent({ user, isManager, logout }) {
           </button>
         </div>
       </div>
+
+      <nav className="mt-3 flex justify-center gap-4 text-[11px] text-slate-500">
+        <Link to="/mentions-legales" className="hover:text-slate-300">
+          Mentions légales
+        </Link>
+        <Link to="/confidentialite" className="hover:text-slate-300">
+          Confidentialité
+        </Link>
+      </nav>
     </div>
   );
 }
@@ -108,9 +113,7 @@ export default function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();
 
-  const isManager =
-    user?.accountType === "company" &&
-    (user?.role === "manager" || user?.role === "admin");
+  const isManager = isCompanyLead(user);
 
   // ferme le menu mobile à chaque navigation
   useEffect(() => {
@@ -170,6 +173,7 @@ export default function AppLayout() {
 
       <main className="lg:pl-68">
         <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8 lg:px-10 lg:py-10">
+          <VerifyEmailBanner />
           {/* garde la barre latérale visible pendant le chargement d'une page */}
           <Suspense
             fallback={

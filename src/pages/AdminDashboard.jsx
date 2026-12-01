@@ -26,6 +26,7 @@ const ROLE_FILTERS = [
   { value: "", label: "Tous les rôles" },
   { value: "employee", label: "Employés" },
   { value: "manager", label: "Managers" },
+  { value: "owner", label: "Patrons" },
   { value: "admin", label: "Admins" },
 ];
 
@@ -265,8 +266,9 @@ export default function AdminDashboard() {
                             className="input w-auto py-1.5"
                             aria-label={`Rôle de ${u.name}`}
                           >
-                            <option value="employee">Employé</option>
-                            <option value="manager">Manager</option>
+                            <option value="employee" disabled={u.role === "owner"}>Employé</option>
+                            <option value="manager" disabled={u.role === "owner"}>Manager</option>
+                            <option value="owner">Patron</option>
                           </select>
                         ) : null}
                         <Switch

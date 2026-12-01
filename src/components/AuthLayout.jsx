@@ -1,4 +1,5 @@
 import { CheckCircle2, ScanLine, ShieldCheck, Zap } from "lucide-react";
+import { Link } from "react-router-dom";
 import { Logo } from "./ui";
 
 const FEATURES = [
@@ -79,6 +80,14 @@ export default function AuthLayout({ title, subtitle, children, footer }) {
           {subtitle && <p className="mt-2 text-slate-500">{subtitle}</p>}
           <div className="mt-8">{children}</div>
           {footer && <div className="mt-8 text-center text-sm text-slate-500">{footer}</div>}
+          <nav className="mt-10 flex justify-center gap-5 text-xs text-slate-400">
+            <Link to="/mentions-legales" className="hover:text-slate-600">
+              Mentions légales
+            </Link>
+            <Link to="/confidentialite" className="hover:text-slate-600">
+              Confidentialité
+            </Link>
+          </nav>
         </div>
       </div>
     </div>

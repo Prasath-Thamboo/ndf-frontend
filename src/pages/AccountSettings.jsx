@@ -1,10 +1,12 @@
 // src/pages/AccountSettings.jsx
 import { useMemo, useState } from "react";
-import { KeyRound, LogOut, Save, UserRound } from "lucide-react";
+import { Link } from "react-router-dom";
+import { isCompanyLead, roleLabel } from "../utils/roles";
+import { KeyRound, LogOut, Save, Trash2, UserRound } from "lucide-react";
 import API from "../api";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
-import { Alert, Avatar, PageHeader, Spinner } from "../components/ui";
+import { Alert, Avatar, Modal, PageHeader, Spinner } from "../components/ui";
 
 function Section({ icon: Icon, title, description, children }) {
   return (
@@ -98,12 +100,42 @@ export default function AccountSettings() {
     }
   };
 
-  const accountLabel =
-    user?.accountType === "solo"
-      ? "Compte solo"
-      : user?.role === "manager" || user?.role === "admin"
-        ? "Manager"
-        : "Employé";
+  // =========================
+  // SUPPRESSION DU COMPTE
+  // =========================
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleteConfirmText, setDeleteConfirmText] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const canDelete = deletePassword.length > 0 && deleteConfirmText.trim().toUpperCase() === "SUPPRIMER";
+
+  const closeDelete = () => {
+    if (deleting) return;
+    setDeleteOpen(false);
+    setDeletePassword("");
+    setDeleteConfirmText("");
+    setDeleteError("");
+  };
+
+  const handleDeleteAccount = async (e) => {
+    e.preventDefault();
+    if (!canDelete) return;
+    setDeleteError("");
+    try {
+      setDeleting(true);
+      await API.delete("/auth/me", { data: { password: deletePassword } });
+      toast.success("Votre compte et vos données ont été supprimés.");
+      logout();
+    } catch (err) {
+      setDeleteError(err.response?.data?.message || "Erreur lors de la suppression du compte.");
+      setDeleting(false);
+    }
+  };
+
+  const isAdmin = user?.role === "admin";
+  const isCompanyManager = isCompanyLead(user);
+  const accountLabel = roleLabel(user);
 
   return (
     <div className="space-y-8">
@@ -219,6 +251,99 @@ export default function AccountSettings() {
           </button>
         </div>
       </Section>
+
+      <Section
+        icon={Trash2}
+        title="Supprimer mon compte"
+        description="Suppression définitive de votre compte et de vos données."
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600">
+            Votre compte, toutes vos notes de frais et leurs justificatifs seront effacés
+            définitivement. Cette action est irréversible.
+            {isCompanyManager &&
+              " Si vous êtes le dernier membre de votre entreprise, celle-ci sera également supprimée."}
+          </p>
+          <p className="text-sm text-slate-500">
+            Pour en savoir plus, consultez la{" "}
+            <Link to="/confidentialite" className="font-medium text-brand-600 hover:text-brand-700">
+              politique de confidentialité
+            </Link>
+            .
+          </p>
+          {isAdmin && (
+            <Alert tone="info">
+              Un compte administrateur ne peut pas être supprimé depuis cette page.
+            </Alert>
+          )}
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setDeleteOpen(true)}
+              disabled={isAdmin}
+              className="btn bg-rose-600 text-white hover:bg-rose-700"
+            >
+              <Trash2 className="size-4" />
+              Supprimer mon compte
+            </button>
+          </div>
+        </div>
+      </Section>
+
+      <Modal
+        open={deleteOpen}
+        onClose={closeDelete}
+        size="sm"
+        title="Supprimer définitivement votre compte ?"
+        description="Vos notes de frais et justificatifs seront effacés. Cette action est irréversible."
+        footer={
+          <>
+            <button type="button" onClick={closeDelete} disabled={deleting} className="btn btn-secondary">
+              Annuler
+            </button>
+            <button
+              type="submit"
+              form="delete-account-form"
+              disabled={!canDelete || deleting}
+              className="btn bg-rose-600 text-white hover:bg-rose-700"
+            >
+              {deleting ? <Spinner className="size-4" /> : <Trash2 className="size-4" />}
+              Supprimer définitivement
+            </button>
+          </>
+        }
+      >
+        <form id="delete-account-form" onSubmit={handleDeleteAccount} className="space-y-5">
+          {deleteError && <Alert>{deleteError}</Alert>}
+          <div>
+            <label htmlFor="delete-password" className="label">
+              Mot de passe
+            </label>
+            <input
+              id="delete-password"
+              type="password"
+              autoComplete="current-password"
+              value={deletePassword}
+              onChange={(e) => setDeletePassword(e.target.value)}
+              disabled={deleting}
+              className="input"
+            />
+          </div>
+          <div>
+            <label htmlFor="delete-confirm" className="label">
+              Tapez <span className="font-mono font-semibold">SUPPRIMER</span> pour confirmer
+            </label>
+            <input
+              id="delete-confirm"
+              value={deleteConfirmText}
+              onChange={(e) => setDeleteConfirmText(e.target.value)}
+              disabled={deleting}
+              autoComplete="off"
+              className="input"
+            />
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

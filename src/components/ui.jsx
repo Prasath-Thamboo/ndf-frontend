@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import {
   AlertCircle,
+  Banknote,
   BedDouble,
   CarFront,
   CheckCircle2,
@@ -100,6 +101,11 @@ export const STATUS_META = {
     label: "Refusée",
     icon: XCircle,
     className: "bg-rose-50 text-rose-700 ring-rose-600/20",
+  },
+  reimbursed: {
+    label: "Remboursée",
+    icon: Banknote,
+    className: "bg-sky-50 text-sky-700 ring-sky-600/20",
   },
 };
 

@@ -71,9 +71,17 @@ export default function Login() {
         </div>
 
         <div>
-          <label htmlFor="password" className="label">
-            Mot de passe
-          </label>
+          <div className="flex items-center justify-between">
+            <label htmlFor="password" className="label">
+              Mot de passe
+            </label>
+            <Link
+              to="/forgot-password"
+              className="mb-1.5 text-sm font-medium text-brand-600 hover:text-brand-700"
+            >
+              Mot de passe oublié ?
+            </Link>
+          </div>
           <div className="relative">
             <input
               id="password"

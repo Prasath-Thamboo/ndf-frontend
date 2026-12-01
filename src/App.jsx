@@ -7,12 +7,17 @@ import { Spinner } from "./components/ui";
 // Pages chargées à la demande (le graphique du dashboard est lourd)
 const Login = lazy(() => import("./pages/Login"));
 const Register = lazy(() => import("./pages/Register"));
+const ForgotPassword = lazy(() => import("./pages/ForgotPassword"));
+const ResetPassword = lazy(() => import("./pages/ResetPassword"));
+const VerifyEmail = lazy(() => import("./pages/VerifyEmail"));
 const UserDashboard = lazy(() => import("./pages/UserDashboard"));
 const CreateExpense = lazy(() => import("./pages/CreateExpense"));
 const ManagerDashboard = lazy(() => import("./pages/ManagerDashboard"));
 const AccountSettings = lazy(() => import("./pages/AccountSettings"));
 const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
 const NotFound = lazy(() => import("./pages/NotFound"));
+const LegalNotice = lazy(() => import("./pages/LegalNotice"));
+const PrivacyPolicy = lazy(() => import("./pages/PrivacyPolicy"));
 
 function PageFallback() {
   return (
@@ -29,6 +34,11 @@ export default function App() {
         {/* Public */}
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
+        <Route path="/forgot-password" element={<ForgotPassword />} />
+        <Route path="/reset-password" element={<ResetPassword />} />
+        <Route path="/verify-email" element={<VerifyEmail />} />
+        <Route path="/mentions-legales" element={<LegalNotice />} />
+        <Route path="/confidentialite" element={<PrivacyPolicy />} />
 
         {/* Redirect / -> /dashboard */}
         <Route path="/" element={<Navigate to="/dashboard" replace />} />

@@ -1,15 +1,22 @@
 // src/pages/ManagerDashboard.jsx
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Building2,
   Check,
   Clock3,
   Copy,
+  Banknote,
   FileText,
   History,
   Inbox,
   RefreshCw,
   ShieldAlert,
+  Crown,
+  ShieldCheck,
+  ShieldOff,
+  UserMinus,
+  Undo2,
   Users,
   Wallet,
   X,
@@ -33,12 +40,20 @@ import {
   categoryMeta,
 } from "../components/ui";
 import { formatDate, formatDateTime, formatEUR } from "../utils/format";
+import { ROLE_LABELS, canReimburse, canValidateFor, isCompanyLead } from "../utils/roles";
 
-const ROLE_LABELS = { employee: "Employé", manager: "Manager", admin: "Admin" };
+
+const PAGE_SIZE = 50;
 
 export default function ManagerDashboard() {
-  const { user } = useAuth();
+  const { user, refreshMe } = useAuth();
   const toast = useToast();
+  const nav = useNavigate();
+  const myId = String(user?._id || user?.id || "");
+
+  // changement de rôle : { emp, role } en attente de confirmation
+  const [roleTarget, setRoleTarget] = useState(null);
+  const [roleSaving, setRoleSaving] = useState(false);
 
   const [company, setCompany] = useState(null);
   const [inviteLoading, setInviteLoading] = useState(false);
@@ -47,13 +62,17 @@ export default function ManagerDashboard() {
   const [loadingEmployees, setLoadingEmployees] = useState(false);
 
   // onglet notes
-  const [activeStatus, setActiveStatus] = useState("pending"); // pending | approved | rejected
+  const [activeStatus, setActiveStatus] = useState("pending"); // pending | approved | rejected | reimbursed
   const [expensesByStatus, setExpensesByStatus] = useState({
     pending: [],
     approved: [],
     rejected: [],
+    reimbursed: [],
   });
+  // total / montant côté serveur par statut (la liste peut n'être chargée qu'en partie)
+  const [expenseMeta, setExpenseMeta] = useState({});
   const [loadingExpenses, setLoadingExpenses] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const [error, setError] = useState("");
 
@@ -69,12 +88,8 @@ export default function ManagerDashboard() {
   const [historyExpense, setHistoryExpense] = useState(null);
   const [historyLogs, setHistoryLogs] = useState([]); // AuditLog[]
 
-  const isManager = useMemo(() => {
-    return (
-      user?.accountType === "company" &&
-      (user?.role === "manager" || user?.role === "admin")
-    );
-  }, [user]);
+  const isManager = useMemo(() => isCompanyLead(user), [user]);
+  const isOwner = user?.role === "owner";
 
   const fetchCompany = async () => {
     try {
@@ -105,22 +120,65 @@ export default function ManagerDashboard() {
     }
   };
 
-  const fetchExpensesByStatus = async (status) => {
+  // skip > 0 : charge la page suivante à la suite de la liste
+  const fetchExpensesByStatus = async (status, { skip = 0 } = {}) => {
+    const append = skip > 0;
+    const setBusy = append ? setLoadingMore : setLoadingExpenses;
     try {
       setError("");
-      setLoadingExpenses(true);
+      setBusy(true);
 
-      const res = await API.get("/expenses", { params: { status } });
-      setExpensesByStatus((prev) => ({ ...prev, [status]: res.data }));
+      const res = await API.get("/expenses", {
+        params: { status, limit: PAGE_SIZE, skip },
+      });
+      const { items, total, amount, hasMore } = res.data;
+      setExpensesByStatus((prev) => {
+        if (!append) return { ...prev, [status]: items };
+        const seen = new Set(prev[status].map((x) => x._id));
+        return { ...prev, [status]: [...prev[status], ...items.filter((x) => !seen.has(x._id))] };
+      });
+      setExpenseMeta((prev) => ({ ...prev, [status]: { total, amount, hasMore } }));
     } catch (e) {
       setError(
         e.response?.data?.message ||
           "Erreur lors du chargement des notes de frais."
       );
     } finally {
-      setLoadingExpenses(false);
+      setBusy(false);
     }
   };
+
+  /**
+   * Déplace des notes d'un onglet à l'autre après une action
+   * et met à jour totaux / montants sans recharger.
+   * items : notes à jour (elles remplacent celles de l'onglet de départ).
+   */
+  const moveExpenses = (from, to, items) => {
+    if (!items.length) return;
+    const ids = new Set(items.map((x) => x._id));
+    const amount = items.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    setExpensesByStatus((prev) => ({
+      ...prev,
+      [from]: prev[from].filter((x) => !ids.has(x._id)),
+      [to]: [...items, ...prev[to].filter((x) => !ids.has(x._id))],
+    }));
+    setExpenseMeta((prev) => {
+      const next = { ...prev };
+      if (prev[from]) {
+        next[from] = {
+          ...prev[from],
+          total: Math.max(0, prev[from].total - items.length),
+          amount: prev[from].amount - amount,
+        };
+      }
+      if (prev[to]) {
+        next[to] = { ...prev[to], total: prev[to].total + items.length, amount: prev[to].amount + amount };
+      }
+      return next;
+    });
+  };
+
+  const countOf = (status) => expenseMeta[status]?.total ?? expensesByStatus[status].length;
 
   useEffect(() => {
     if (!isManager) return;
@@ -186,23 +244,118 @@ export default function ManagerDashboard() {
     }
   };
 
+  const confirmRoleChange = async () => {
+    if (!roleTarget) return;
+    const { emp, role } = roleTarget;
+    const isSelf = String(emp._id) === myId;
+
+    try {
+      setRoleSaving(true);
+      await API.patch(`/company/employees/${emp._id}`, { role });
+      setRoleTarget(null);
+
+      if (isSelf) {
+        // plus manager : on recharge le profil et on quitte l'espace manager
+        toast.success("Vous n'êtes plus manager de l'entreprise.");
+        await refreshMe();
+        nav("/dashboard");
+        return;
+      }
+
+      if (role === "owner") {
+        toast.success(`${emp.name} est maintenant le patron. Vous restez manager.`);
+        await refreshMe();
+        fetchEmployees();
+        return;
+      }
+
+      setEmployees((prev) => prev.map((u) => (u._id === emp._id ? { ...u, role } : u)));
+      toast.success(
+        role === "manager" ? `${emp.name} est maintenant manager.` : `${emp.name} n'est plus manager.`
+      );
+    } catch (e) {
+      toast.error(e.response?.data?.message || "Erreur lors du changement de rôle.");
+    } finally {
+      setRoleSaving(false);
+    }
+  };
+
   const approveExpense = async (expenseId) => {
     try {
       setActingId(expenseId);
 
       await API.patch(`/expenses/${expenseId}/approve`);
 
-      setExpensesByStatus((prev) => {
-        const pending = prev.pending.filter((x) => x._id !== expenseId);
-        const moved = prev.pending.find((x) => x._id === expenseId);
-        const approved = moved
-          ? [{ ...moved, status: "approved" }, ...prev.approved]
-          : prev.approved;
-        return { ...prev, pending, approved };
-      });
+      const moved = expensesByStatus.pending.find((x) => x._id === expenseId);
+      if (moved) {
+        moveExpenses("pending", "approved", [
+          {
+            ...moved,
+            status: "approved",
+            validatedBy: { name: user?.name, email: user?.email },
+            validatedAt: new Date().toISOString(),
+          },
+        ]);
+      }
       toast.success("Note approuvée.");
     } catch (e) {
       toast.error(e.response?.data?.message || "Erreur lors de l'approbation.");
+    } finally {
+      setActingId(null);
+    }
+  };
+
+  // ===== Remboursement groupé =====
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkSaving, setBulkSaving] = useState(false);
+
+  const reimbursable = useMemo(
+    () => expensesByStatus.approved.filter((ex) => canReimburse(user, ex)),
+    [expensesByStatus.approved, user]
+  );
+  const reimbursableTotal = reimbursable.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+  const reimburseAll = async () => {
+    try {
+      setBulkSaving(true);
+      const res = await API.post("/expenses/reimburse", {
+        ids: reimbursable.map((ex) => ex._id),
+      });
+      const byId = new Map(res.data.expenses.map((e) => [e._id, e]));
+      moveExpenses(
+        "approved",
+        "reimbursed",
+        expensesByStatus.approved
+          .filter((x) => byId.has(x._id))
+          .map((x) => ({ ...byId.get(x._id), user: x.user }))
+      );
+      const n = res.data.count;
+      toast.success(
+        `${n} note${n > 1 ? "s" : ""} marquée${n > 1 ? "s" : ""} remboursée${n > 1 ? "s" : ""} (${formatEUR(res.data.total)}).`
+      );
+      if (res.data.skipped?.length) {
+        toast.error(`${res.data.skipped.length} note(s) ignorée(s) : actualisez la liste.`);
+      }
+      setBulkOpen(false);
+    } catch (e) {
+      toast.error(e.response?.data?.message || "Erreur lors du remboursement groupé.");
+    } finally {
+      setBulkSaving(false);
+    }
+  };
+
+  // approuvée ⇄ remboursée (on déplace la note d'un onglet à l'autre)
+  const toggleReimbursed = async (ex) => {
+    const reimbursed = ex.status !== "reimbursed";
+    const from = reimbursed ? "approved" : "reimbursed";
+    const to = reimbursed ? "reimbursed" : "approved";
+    try {
+      setActingId(ex._id);
+      const res = await API.patch(`/expenses/${ex._id}/reimburse`, { reimbursed });
+      moveExpenses(from, to, [{ ...res.data, user: ex.user }]);
+      toast.success(reimbursed ? "Note marquée remboursée." : "Remboursement annulé.");
+    } catch (e) {
+      toast.error(e.response?.data?.message || "Erreur lors de la mise à jour du remboursement.");
     } finally {
       setActingId(null);
     }
@@ -237,21 +390,18 @@ export default function ManagerDashboard() {
         reason: rejectReason.trim(),
       });
 
-      setExpensesByStatus((prev) => {
-        const pending = prev.pending.filter((x) => x._id !== rejectingId);
-        const moved = prev.pending.find((x) => x._id === rejectingId);
-        const rejected = moved
-          ? [
-              {
-                ...moved,
-                status: "rejected",
-                rejectionReason: rejectReason.trim(),
-              },
-              ...prev.rejected,
-            ]
-          : prev.rejected;
-        return { ...prev, pending, rejected };
-      });
+      const moved = expensesByStatus.pending.find((x) => x._id === rejectingId);
+      if (moved) {
+        moveExpenses("pending", "rejected", [
+          {
+            ...moved,
+            status: "rejected",
+            rejectionReason: rejectReason.trim(),
+            validatedBy: { name: user?.name, email: user?.email },
+            validatedAt: new Date().toISOString(),
+          },
+        ]);
+      }
 
       setRejectTarget(null);
       setRejectReason("");
@@ -267,16 +417,21 @@ export default function ManagerDashboard() {
   const actionLabel = (action) => {
     const map = {
       "expense.created": "Création de la note",
+      "expense.updated": "Modification de la note",
       "expense.approved": "Validation",
       "expense.rejected": "Refus",
       "expense.deleted": "Suppression",
+      "expense.reimbursed": "Remboursement",
+      "expense.reimbursement_cancelled": "Remboursement annulé",
       "expenses.emailed": "Envoi par email",
+      "expenses.exported": "Export (téléchargement)",
     };
     return map[action] || action || "Action";
   };
 
   const actionDot = (action) => {
     if (action === "expense.approved") return "bg-emerald-500 ring-emerald-100";
+    if (action === "expense.reimbursed") return "bg-sky-500 ring-sky-100";
     if (action === "expense.rejected" || action === "expense.deleted") return "bg-rose-500 ring-rose-100";
     return "bg-brand-500 ring-brand-100";
   };
@@ -309,7 +464,10 @@ export default function ManagerDashboard() {
   };
 
   const currentList = expensesByStatus[activeStatus] || [];
-  const pendingTotal = expensesByStatus.pending.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const pendingTotal =
+    expenseMeta.pending?.amount ??
+    expensesByStatus.pending.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const currentHasMore = Boolean(expenseMeta[activeStatus]?.hasMore);
   const activeEmployees = employees.filter((e) => e.role === "employee" && e.isActive).length;
   const totalEmployees = employees.filter((e) => e.role === "employee").length;
 
@@ -324,6 +482,68 @@ export default function ManagerDashboard() {
       </div>
     );
   }
+
+  const renderMemberActions = (emp) => {
+    const isSelf = String(emp._id) === myId;
+    const canToggle = !isSelf && (emp.role === "employee" || (isOwner && emp.role === "manager"));
+
+    const actions = [];
+    if (isSelf && emp.role === "manager") {
+      actions.push(
+        <button key="stepdown" type="button" onClick={() => setRoleTarget({ emp, role: "employee" })} className="btn btn-ghost btn-sm" title="Ne plus être manager">
+          <UserMinus className="size-4" />
+          <span className="hidden md:inline">Me retirer</span>
+        </button>
+      );
+    }
+    if (isOwner && !isSelf && emp.isActive) {
+      if (emp.role === "employee") {
+        actions.push(
+          <button key="promote" type="button" onClick={() => setRoleTarget({ emp, role: "manager" })} className="btn btn-ghost btn-sm" title={`Nommer ${emp.name} manager`}>
+            <ShieldCheck className="size-4" />
+            <span className="hidden md:inline">Nommer manager</span>
+          </button>
+        );
+      } else if (emp.role === "manager") {
+        actions.push(
+          <button key="demote" type="button" onClick={() => setRoleTarget({ emp, role: "employee" })} className="btn btn-ghost btn-sm" title={`Retirer le rôle de manager à ${emp.name}`}>
+            <ShieldOff className="size-4" />
+            <span className="hidden lg:inline">Retirer</span>
+          </button>,
+          <button key="transfer" type="button" onClick={() => setRoleTarget({ emp, role: "owner" })} className="btn btn-ghost btn-sm" title={`Transmettre le rôle de patron à ${emp.name}`}>
+            <Crown className="size-4" />
+            <span className="hidden lg:inline">Nommer patron</span>
+          </button>
+        );
+      }
+    }
+
+    if (!actions.length && !canToggle) {
+      return <span className="text-sm text-slate-400">{isSelf ? "Vous" : "—"}</span>;
+    }
+
+    return (
+      <div className="flex items-center gap-2">
+        {actions}
+        {canToggle && (
+          <>
+            <span className={`hidden text-sm sm:inline ${emp.isActive ? "text-emerald-600" : "text-slate-400"}`}>
+              {emp.isActive ? "Actif" : "Désactivé"}
+            </span>
+            <Switch
+              checked={!!emp.isActive}
+              onChange={() => toggleEmployee(emp._id, !emp.isActive)}
+              label={emp.isActive ? `Désactiver ${emp.name}` : `Réactiver ${emp.name}`}
+            />
+          </>
+        )}
+      </div>
+    );
+  };
+
+  // le manager ne traite que les notes d'employés, jamais les siennes
+  const canAct = (ex) =>
+    String(ex.user?._id || ex.user) !== myId && canValidateFor(user?.role, ex.user?.role);
 
   const renderActions = (ex) => {
     const isActing = actingId === ex._id;
@@ -350,7 +570,35 @@ export default function ManagerDashboard() {
             <FileText className="size-4" />
           </button>
         )}
-        {activeStatus === "pending" && (
+        {activeStatus === "pending" && !canAct(ex) && (
+          <span className="px-2 text-xs text-slate-400">
+            {String(ex.user?._id || ex.user) === myId ? "Votre note · validée par le patron" : "Validation par le patron"}
+          </span>
+        )}
+        {ex.status === "approved" && canReimburse(user, ex) && (
+          <button
+            type="button"
+            onClick={() => toggleReimbursed(ex)}
+            className="btn btn-sm border border-sky-200 bg-white text-sky-700 hover:bg-sky-50"
+            disabled={isActing}
+          >
+            {isActing ? <Spinner className="size-3.5" /> : <Banknote className="size-3.5" />}
+            Remboursée
+          </button>
+        )}
+        {ex.status === "reimbursed" && canReimburse(user, ex) && (
+          <button
+            type="button"
+            onClick={() => toggleReimbursed(ex)}
+            className="btn btn-ghost btn-sm px-2"
+            disabled={isActing}
+            title="Annuler le remboursement"
+            aria-label="Annuler le remboursement"
+          >
+            {isActing ? <Spinner className="size-3.5" /> : <Undo2 className="size-4" />}
+          </button>
+        )}
+        {activeStatus === "pending" && canAct(ex) && (
           <>
             <button
               type="button"
@@ -393,6 +641,13 @@ export default function ManagerDashboard() {
         )}
         {activeStatus === "rejected" && ex.rejectionReason?.trim() && (
           <p className="text-rose-600">Motif : {ex.rejectionReason}</p>
+        )}
+        {ex.status === "reimbursed" && ex.reimbursedAt && (
+          <p className="text-sky-700">
+            Remboursée
+            {ex.reimbursedBy?.name ? ` par ${ex.reimbursedBy.name}` : ""}
+            {` · ${formatDateTime(ex.reimbursedAt)}`}
+          </p>
         )}
       </div>
     );
@@ -460,7 +715,7 @@ export default function ManagerDashboard() {
 
         <StatCard
           label="À valider"
-          value={expensesByStatus.pending.length}
+          value={countOf("pending")}
           sub="notes en attente"
           icon={Clock3}
           tone="amber"
@@ -481,8 +736,8 @@ export default function ManagerDashboard() {
         />
         <StatCard
           label="Validées"
-          value={expensesByStatus.approved.length}
-          sub="notes chargées"
+          value={countOf("approved")}
+          sub="à rembourser"
           icon={Check}
           tone="sky"
         />
@@ -493,7 +748,7 @@ export default function ManagerDashboard() {
         <div className="flex flex-col gap-4 border-b border-slate-100 p-5 sm:p-6 md:flex-row md:items-center md:justify-between">
           <div>
             <h2 className="font-semibold text-slate-900">Notes de frais</h2>
-            <p className="mt-0.5 text-sm text-slate-500">Approuvez ou refusez les dépenses de l’équipe.</p>
+            <p className="mt-0.5 text-sm text-slate-500">Approuvez, refusez puis indiquez le remboursement des dépenses de l’équipe.</p>
           </div>
           <div className="overflow-x-auto">
             <Segmented
@@ -501,13 +756,36 @@ export default function ManagerDashboard() {
               onChange={setActiveStatus}
               disabled={loadingExpenses}
               options={[
-                { value: "pending", label: "En attente", count: expensesByStatus.pending.length },
-                { value: "approved", label: "Approuvées", count: expensesByStatus.approved.length },
-                { value: "rejected", label: "Refusées", count: expensesByStatus.rejected.length },
+                { value: "pending", label: "En attente", count: countOf("pending") },
+                { value: "approved", label: "Approuvées", count: countOf("approved") },
+                { value: "rejected", label: "Refusées", count: countOf("rejected") },
+                { value: "reimbursed", label: "Remboursées", count: countOf("reimbursed") },
               ]}
             />
           </div>
         </div>
+
+        {activeStatus === "approved" && !loadingExpenses && reimbursable.length > 0 && (
+          <div className="flex flex-col gap-3 border-b border-slate-100 bg-sky-50/60 px-5 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+            <p className="text-sm text-slate-600">
+              <span className="font-semibold text-slate-900">{reimbursable.length}</span> note
+              {reimbursable.length > 1 ? "s" : ""} à rembourser ·{" "}
+              <span className="tabular font-semibold text-slate-900">{formatEUR(reimbursableTotal)}</span>
+              {expenseMeta.approved?.hasMore && (
+                <span className="text-slate-500"> (parmi les notes affichées)</span>
+              )}
+            </p>
+            <button
+              type="button"
+              onClick={() => setBulkOpen(true)}
+              className="btn btn-sm border border-sky-200 bg-white text-sky-700 hover:bg-sky-50"
+              disabled={!!actingId}
+            >
+              <Banknote className="size-3.5" />
+              Tout marquer remboursé
+            </button>
+          </div>
+        )}
 
         {loadingExpenses ? (
           <LoadingBlock />
@@ -595,6 +873,23 @@ export default function ManagerDashboard() {
                 </li>
               ))}
             </ul>
+
+            {currentHasMore && (
+              <div className="flex flex-col items-center gap-1 border-t border-slate-100 px-5 py-4">
+                <button
+                  type="button"
+                  onClick={() => fetchExpensesByStatus(activeStatus, { skip: currentList.length })}
+                  className="btn btn-secondary btn-sm"
+                  disabled={loadingMore}
+                >
+                  {loadingMore ? <Spinner className="size-3.5" /> : null}
+                  Afficher plus
+                </button>
+                <p className="text-xs text-slate-500">
+                  {currentList.length} sur {countOf(activeStatus)} notes affichées
+                </p>
+              </div>
+            )}
           </>
         )}
       </section>
@@ -632,25 +927,107 @@ export default function ManagerDashboard() {
                   </div>
                   <p className="truncate text-sm text-slate-500">{emp.email}</p>
                 </div>
-                {emp.role === "employee" ? (
-                  <div className="flex items-center gap-3">
-                    <span className={`hidden text-sm sm:inline ${emp.isActive ? "text-emerald-600" : "text-slate-400"}`}>
-                      {emp.isActive ? "Actif" : "Désactivé"}
-                    </span>
-                    <Switch
-                      checked={!!emp.isActive}
-                      onChange={() => toggleEmployee(emp._id, !emp.isActive)}
-                      label={emp.isActive ? `Désactiver ${emp.name}` : `Réactiver ${emp.name}`}
-                    />
-                  </div>
-                ) : (
-                  <span className="text-sm text-slate-400">—</span>
-                )}
+                {renderMemberActions(emp)}
               </li>
             ))}
           </ul>
         )}
       </section>
+
+      {/* ===== Modale changement de rôle ===== */}
+      <Modal
+        open={!!roleTarget}
+        onClose={() => !roleSaving && setRoleTarget(null)}
+        title={
+          roleTarget?.role === "manager"
+            ? "Nommer un manager ?"
+            : roleTarget?.role === "owner"
+              ? "Transmettre le rôle de patron ?"
+              : String(roleTarget?.emp._id) === myId
+                ? "Ne plus être manager ?"
+                : "Retirer ce manager ?"
+        }
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setRoleTarget(null)}
+              disabled={roleSaving}
+            >
+              Annuler
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={confirmRoleChange}
+              disabled={roleSaving}
+            >
+              {roleSaving ? <Spinner className="size-4" /> : <Check className="size-4" />}
+              Confirmer
+            </button>
+          </>
+        }
+      >
+        {roleTarget?.role === "manager" ? (
+          <p className="text-sm text-slate-600">
+            <span className="font-semibold text-slate-900">{roleTarget.emp.name}</span> pourra valider et
+            refuser les notes des employés et gérer leurs comptes. Ses propres notes seront validées par
+            vous, le patron.
+          </p>
+        ) : roleTarget?.role === "owner" ? (
+          <p className="text-sm text-slate-600">
+            <span className="font-semibold text-slate-900">{roleTarget.emp.name}</span> deviendra le patron
+            de l’entreprise et vous redeviendrez manager : vos notes seront alors validées par le nouveau
+            patron. Vous ne pourrez pas annuler vous-même ce changement.
+          </p>
+        ) : roleTarget && String(roleTarget.emp._id) === myId ? (
+          <p className="text-sm text-slate-600">
+            Vous redeviendrez employé et perdrez l’accès à l’espace manager.
+          </p>
+        ) : roleTarget ? (
+          <p className="text-sm text-slate-600">
+            <span className="font-semibold text-slate-900">{roleTarget.emp.name}</span> redeviendra employé
+            et perdra l’accès à l’espace manager.
+          </p>
+        ) : null}
+      </Modal>
+
+      {/* ===== Modale remboursement groupé ===== */}
+      <Modal
+        open={bulkOpen}
+        onClose={() => !bulkSaving && setBulkOpen(false)}
+        title="Tout marquer remboursé"
+        description={
+          <>
+            {reimbursable.length} note{reimbursable.length > 1 ? "s" : ""} ·{" "}
+            <span className="tabular">{formatEUR(reimbursableTotal)}</span>
+          </>
+        }
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setBulkOpen(false)}
+              className="btn btn-secondary"
+              disabled={bulkSaving}
+            >
+              Annuler
+            </button>
+            <button type="button" onClick={reimburseAll} className="btn btn-primary" disabled={bulkSaving}>
+              {bulkSaving ? <Spinner className="size-4" /> : <Banknote className="size-4" />}
+              Confirmer
+            </button>
+          </>
+        }
+      >
+        <p className="text-sm text-slate-600">
+          Toutes les notes approuvées affichées que vous pouvez rembourser passeront en « Remboursée ».
+          Vous pourrez annuler note par note depuis l’onglet « Remboursées ».
+        </p>
+      </Modal>
 
       {/* ===== Modale refus ===== */}
       <Modal

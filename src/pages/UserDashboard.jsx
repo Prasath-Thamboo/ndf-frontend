@@ -2,15 +2,18 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
+  Banknote,
   CalendarDays,
   CheckCircle2,
   Clock3,
+  Download,
   FileText,
-  Mail,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
   Trash2,
+  Undo2,
   Wallet,
 } from "lucide-react";
 import {
@@ -40,6 +43,9 @@ import {
   categoryMeta,
 } from "../components/ui";
 import { formatDate, formatEUR } from "../utils/format";
+import EditExpenseModal, { canEditExpense } from "../components/EditExpenseModal";
+import ExportModal from "../components/ExportModal";
+import { canReimburse, isCompanyLead, isSelfValidated } from "../utils/roles";
 
 // ---------- Helpers de période ----------
 const pad2 = (n) => String(n).padStart(2, "0");
@@ -56,6 +62,19 @@ const getISOWeekKey = (date) => {
   const weekNo = Math.ceil(((d - yearStart) / 86400000 + 1) / 7);
   return `${d.getUTCFullYear()}-W${pad2(weekNo)}`;
 };
+
+// Motif de refus affiché sous le titre d'une note refusée
+function RejectionReason({ expense }) {
+  if (expense.status !== "rejected") return null;
+  const reason = expense.rejectionReason?.trim();
+  const by = expense.validatedBy?.name;
+  return (
+    <p className="mt-1 line-clamp-2 text-xs text-rose-600" title={reason || undefined}>
+      {reason ? `Motif : ${reason}` : "Refusée sans motif"}
+      {by ? <span className="text-rose-400"> · {by}</span> : null}
+    </p>
+  );
+}
 
 function ChartTooltip({ active, payload }) {
   const p = payload?.[0]?.payload;
@@ -75,6 +94,8 @@ function ChartTooltip({ active, payload }) {
     </div>
   );
 }
+
+const LIST_PAGE = 25;
 
 export default function UserDashboard() {
   const { user } = useAuth();
@@ -99,27 +120,20 @@ export default function UserDashboard() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
-  // ===== Export Email (batch) =====
-  const [exportOpen, setExportOpen] = useState(false);
-  const [exportTo, setExportTo] = useState("");
-  const [exportMessage, setExportMessage] = useState("");
-  const [exportSending, setExportSending] = useState(false);
+  // modification
+  const [editTarget, setEditTarget] = useState(null);
 
-  const canExportEmail = useMemo(() => {
+  // remboursement
+  const [reimbursingId, setReimbursingId] = useState(null);
+
+  // ===== Export (CSV / PDF / email) =====
+  const [exportOpen, setExportOpen] = useState(false);
+
+  const canExport = useMemo(() => {
     if (!user) return false;
     if (user.accountType === "solo") return true;
-    if (
-      user.accountType === "company" &&
-      (user.role === "manager" || user.role === "admin")
-    )
-      return true;
+    if (isCompanyLead(user)) return true;
     return false;
-  }, [user]);
-
-  const exportHint = useMemo(() => {
-    if (!user) return "";
-    if (user.accountType === "solo") return "Toutes vos notes de frais seront envoyées.";
-    return "Seules les notes approuvées de l’entreprise seront envoyées.";
   }, [user]);
 
   const fetchExpenses = async () => {
@@ -161,37 +175,30 @@ export default function UserDashboard() {
     }
   };
 
+  const toggleReimbursed = async (exp) => {
+    const reimbursed = exp.status !== "reimbursed";
+    try {
+      setReimbursingId(exp._id);
+      const res = await API.patch(`/expenses/${exp._id}/reimburse`, { reimbursed });
+      // on garde l'auteur tel que chargé (peuplé pour les managers)
+      setExpenses((prev) =>
+        prev.map((x) => (x._id === exp._id ? { ...res.data, user: x.user } : x))
+      );
+      toast.success(reimbursed ? "Note marquée remboursée." : "Remboursement annulé.");
+    } catch (e) {
+      console.error(e);
+      toast.error(e.response?.data?.message || "Erreur lors de la mise à jour du remboursement.");
+    } finally {
+      setReimbursingId(null);
+    }
+  };
+
   const handleOpenReceipt = async (id) => {
     try {
       await openReceipt(id);
     } catch (e) {
       console.error(e);
       toast.error("Impossible d'ouvrir le justificatif.");
-    }
-  };
-
-  const sendAllExpensesByEmail = async (e) => {
-    e?.preventDefault();
-    try {
-      setExportSending(true);
-
-      await API.post("/expenses/email", {
-        to: exportTo.trim(),
-        message: exportMessage.trim(),
-      });
-
-      toast.success("Email envoyé avec succès.");
-      setExportTo("");
-      setExportMessage("");
-      setExportOpen(false);
-    } catch (err) {
-      console.error(err);
-      toast.error(
-        err.response?.data?.message ||
-          "Erreur lors de l'envoi des notes par email."
-      );
-    } finally {
-      setExportSending(false);
     }
   };
 
@@ -335,6 +342,7 @@ export default function UserDashboard() {
     });
     const pending = filteredByYear.filter((e) => e.status === "pending");
     const approved = filteredByYear.filter((e) => e.status === "approved");
+    const reimbursed = filteredByYear.filter((e) => e.status === "reimbursed");
     return {
       total: sum(filteredByYear),
       count: filteredByYear.length,
@@ -344,6 +352,7 @@ export default function UserDashboard() {
       pendingCount: pending.length,
       approved: sum(approved),
       approvedCount: approved.length,
+      reimbursed: sum(reimbursed),
     };
   }, [expenses, filteredByYear]);
 
@@ -375,6 +384,12 @@ export default function UserDashboard() {
       .sort((a, b) => new Date(b.date) - new Date(a.date));
   }, [filteredByYear, search, statusFilter]);
 
+  // Affichage progressif : remis à LIST_PAGE dès qu'un filtre change
+  const listKey = `${selectedYear}|${statusFilter}|${search.trim()}`;
+  const [shown, setShown] = useState({ key: listKey, count: LIST_PAGE });
+  const visibleCount = shown.key === listKey ? shown.count : LIST_PAGE;
+  const visibleList = tableList.slice(0, visibleCount);
+
   const firstName = (user?.name || "").trim().split(/\s+/)[0];
   const periodLabel = selectedYear === "all" ? "Toutes les années" : selectedYear;
 
@@ -400,7 +415,43 @@ export default function UserDashboard() {
           <span className="hidden xl:inline">Justificatif</span>
         </button>
       )}
-      {exp.status === "pending" && (
+      {exp.status === "approved" && canReimburse(user, exp) && (
+        <button
+          type="button"
+          onClick={() => toggleReimbursed(exp)}
+          className="btn btn-ghost btn-sm text-sky-700 hover:bg-sky-50"
+          disabled={reimbursingId === exp._id}
+          title="Marquer comme remboursée"
+          aria-label="Marquer comme remboursée"
+        >
+          {reimbursingId === exp._id ? <Spinner className="size-4" /> : <Banknote className="size-4" />}
+          <span className="hidden xl:inline">Remboursée</span>
+        </button>
+      )}
+      {exp.status === "reimbursed" && canReimburse(user, exp) && (
+        <button
+          type="button"
+          onClick={() => toggleReimbursed(exp)}
+          className="btn btn-ghost btn-sm"
+          disabled={reimbursingId === exp._id}
+          title="Annuler le remboursement"
+          aria-label="Annuler le remboursement"
+        >
+          {reimbursingId === exp._id ? <Spinner className="size-4" /> : <Undo2 className="size-4" />}
+        </button>
+      )}
+      {canEditExpense(user, exp) && (
+        <button
+          type="button"
+          onClick={() => setEditTarget(exp)}
+          className="btn btn-ghost btn-sm"
+          title={exp.status === "rejected" ? "Corriger et renvoyer" : "Modifier"}
+          aria-label="Modifier"
+        >
+          <Pencil className="size-4" />
+        </button>
+      )}
+      {(exp.status === "pending" || isSelfValidated(user)) && (
         <button
           type="button"
           onClick={() => setDeleteTarget(exp)}
@@ -449,10 +500,10 @@ export default function UserDashboard() {
             >
               <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
             </button>
-            {canExportEmail && (
+            {canExport && (
               <button type="button" onClick={() => setExportOpen(true)} className="btn btn-secondary">
-                <Mail className="size-4" />
-                Envoyer par email
+                <Download className="size-4" />
+                Exporter
               </button>
             )}
           </>
@@ -485,9 +536,11 @@ export default function UserDashboard() {
           tone="amber"
         />
         <StatCard
-          label="Validées"
+          label="À rembourser"
           value={formatEUR(stats.approved)}
-          sub={`${stats.approvedCount} note${stats.approvedCount > 1 ? "s" : ""}`}
+          sub={`${stats.approvedCount} note${stats.approvedCount > 1 ? "s" : ""} validée${
+            stats.approvedCount > 1 ? "s" : ""
+          } · ${formatEUR(stats.reimbursed)} déjà remboursés`}
           icon={CheckCircle2}
           tone="emerald"
         />
@@ -653,6 +706,7 @@ export default function UserDashboard() {
                   { value: "pending", label: "En attente" },
                   { value: "approved", label: "Validées" },
                   { value: "rejected", label: "Refusées" },
+                  { value: "reimbursed", label: "Remboursées" },
                 ]}
               />
             </div>
@@ -697,7 +751,7 @@ export default function UserDashboard() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {tableList.map((exp) => (
+                  {visibleList.map((exp) => (
                     <tr key={exp._id} className="transition hover:bg-slate-50/70">
                       <td className="px-6 py-3.5">
                         <div className="flex items-center gap-3">
@@ -705,6 +759,7 @@ export default function UserDashboard() {
                           <div className="min-w-0">
                             <p className="truncate font-medium text-slate-900">{exp.title}</p>
                             <p className="text-xs text-slate-500">{categoryMeta(exp.category).label}</p>
+                            <RejectionReason expense={exp} />
                           </div>
                         </div>
                       </td>
@@ -724,7 +779,7 @@ export default function UserDashboard() {
 
             {/* Mobile */}
             <ul className="divide-y divide-slate-100 md:hidden">
-              {tableList.map((exp) => (
+              {visibleList.map((exp) => (
                 <li key={exp._id} className="flex items-center gap-3 px-5 py-4">
                   <CategoryIcon category={exp.category} />
                   <div className="min-w-0 flex-1">
@@ -733,6 +788,7 @@ export default function UserDashboard() {
                       <span className="text-xs text-slate-500">{formatDate(exp.date)}</span>
                       <StatusBadge status={exp.status} />
                     </div>
+                    <RejectionReason expense={exp} />
                   </div>
                   <div className="flex flex-col items-end gap-1">
                     <span className="tabular font-semibold text-slate-900">{formatEUR(exp.amount)}</span>
@@ -741,70 +797,41 @@ export default function UserDashboard() {
                 </li>
               ))}
             </ul>
+
+            {tableList.length > visibleCount && (
+              <div className="flex flex-col items-center gap-1 border-t border-slate-100 px-5 py-4">
+                <button
+                  type="button"
+                  onClick={() => setShown({ key: listKey, count: visibleCount + LIST_PAGE })}
+                  className="btn btn-secondary btn-sm"
+                >
+                  Afficher plus
+                </button>
+                <p className="text-xs text-slate-500">
+                  {visibleCount} sur {tableList.length} notes affichées
+                </p>
+              </div>
+            )}
           </>
         )}
       </section>
 
-      {/* ===== Modale export email ===== */}
-      <Modal
+      {/* ===== Modale export ===== */}
+      <ExportModal
         open={exportOpen}
-        onClose={() => !exportSending && setExportOpen(false)}
-        title="Envoyer mes notes par email"
-        description={exportHint}
-        footer={
-          <>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => setExportOpen(false)}
-              disabled={exportSending}
-            >
-              Annuler
-            </button>
-            <button
-              type="submit"
-              form="export-form"
-              className="btn btn-primary"
-              disabled={exportSending || !exportTo.trim()}
-            >
-              {exportSending ? <Spinner className="size-4" /> : <Mail className="size-4" />}
-              {exportSending ? "Envoi..." : "Envoyer"}
-            </button>
-          </>
-        }
-      >
-        <form id="export-form" onSubmit={sendAllExpensesByEmail} className="space-y-4">
-          <div>
-            <label htmlFor="export-to" className="label">
-              Destinataire
-            </label>
-            <input
-              id="export-to"
-              type="email"
-              value={exportTo}
-              onChange={(e) => setExportTo(e.target.value)}
-              placeholder="comptabilite@entreprise.com"
-              className="input"
-              disabled={exportSending}
-              autoFocus
-            />
-          </div>
-          <div>
-            <label htmlFor="export-msg" className="label">
-              Message <span className="font-normal text-slate-400">(optionnel)</span>
-            </label>
-            <textarea
-              id="export-msg"
-              rows={3}
-              value={exportMessage}
-              onChange={(e) => setExportMessage(e.target.value)}
-              placeholder="Bonjour, voici mes notes de frais du mois..."
-              className="input resize-none"
-              disabled={exportSending}
-            />
-          </div>
-        </form>
-      </Modal>
+        onClose={() => setExportOpen(false)}
+        isCompany={user?.accountType === "company"}
+      />
+
+      {/* ===== Modale modification ===== */}
+      <EditExpenseModal
+        expense={editTarget}
+        onClose={() => setEditTarget(null)}
+        onSaved={() => {
+          setEditTarget(null);
+          fetchExpenses();
+        }}
+      />
 
       {/* ===== Modale suppression ===== */}
       <Modal

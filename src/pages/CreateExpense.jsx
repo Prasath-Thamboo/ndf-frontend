@@ -13,6 +13,7 @@ import API from "../api";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { Alert, CATEGORY_META, PageHeader, Spinner } from "../components/ui";
+import { canValidateFor, isCompanyLead, isSelfValidated } from "../utils/roles";
 
 const SCAN_MIME = ["image/jpeg", "image/png", "image/webp"];
 const ACCEPTED = [...SCAN_MIME, "application/pdf"];
@@ -50,12 +51,9 @@ export default function CreateExpense() {
 
   const todayISO = () => new Date().toISOString().slice(0, 10);
 
-  const isManager = useMemo(() => {
-    return (
-      user?.accountType === "company" &&
-      (user?.role === "manager" || user?.role === "admin")
-    );
-  }, [user]);
+  const isManager = useMemo(() => isCompanyLead(user), [user]);
+  const myId = String(user?._id || user?.id || "");
+  const forSelf = selectedEmployeeId === "self";
 
   const busy = loading || scanning;
 
@@ -69,17 +67,15 @@ export default function CreateExpense() {
 
         const res = await API.get("/company/employees");
 
-        // On ne propose que les employés actifs
+        // membres actifs dont on peut valider les notes (manager : employés ; patron : aussi les managers)
         const list = (res.data || []).filter(
-          (u) => u.role === "employee" && u.isActive !== false
+          (u) =>
+            String(u._id) !== myId &&
+            u.isActive !== false &&
+            canValidateFor(user?.role, u.role)
         );
 
         setEmployees(list);
-
-        // si aucun employé: bloque la création côté UX (le backend bloquera aussi)
-        if (list.length === 0) {
-          setUiError("Aucun employé actif disponible. Invitez un employé depuis l’espace manager pour créer une note.");
-        }
       } catch (e) {
         setUiError(
           e.response?.data?.message || "Erreur lors du chargement des employés."
@@ -90,6 +86,7 @@ export default function CreateExpense() {
     };
 
     fetchEmployees();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isManager]);
 
   // aperçu de l'image sélectionnée
@@ -115,7 +112,7 @@ export default function CreateExpense() {
 
     // contrainte UX: manager doit sélectionner un employé
     if (isManager && !selectedEmployeeId) {
-      setUiError("Sélectionnez un employé avant de créer une note.");
+      setUiError("Indiquez pour qui est la note avant de l'enregistrer.");
       return;
     }
 
@@ -127,14 +124,18 @@ export default function CreateExpense() {
       const formData = new FormData();
       Object.entries(form).forEach(([k, v]) => formData.append(k, v));
 
-      // manager: obligatoire
-      if (isManager) formData.append("userId", selectedEmployeeId);
+      // manager : pour un membre de l'équipe, ou pour soi-même
+      if (isManager) formData.append("userId", forSelf ? myId : selectedEmployeeId);
 
       if (receipt) formData.append("receipt", receipt);
 
       await API.post("/expenses", formData, { timeout: 60000 });
 
-      toast.success("Note de frais enregistrée.");
+      toast.success(
+        isManager && forSelf && !isSelfValidated(user)
+          ? "Note enregistrée, en attente de validation par le patron."
+          : "Note de frais enregistrée."
+      );
       resetAll();
     } catch (err) {
       console.error(err);
@@ -155,7 +156,7 @@ export default function CreateExpense() {
   const handleScanPreview = async () => {
     // manager: doit choisir l’employé même pour le scan IA (car ça termine en création)
     if (isManager && !selectedEmployeeId) {
-      setUiError("Sélectionnez un employé avant d'utiliser le scan IA.");
+      setUiError("Indiquez pour qui est la note avant d'utiliser le scan IA.");
       return;
     }
 
@@ -393,7 +394,7 @@ export default function CreateExpense() {
               {!scanned && (
                 <p className="mt-2.5 text-xs text-brand-100/90">
                   {isManager && !selectedEmployeeId
-                    ? "Sélectionnez d’abord un employé."
+                    ? "Indiquez d’abord pour qui est la note."
                     : !receipt
                       ? "Ajoutez une photo du justificatif pour commencer."
                       : !receiptIsImage
@@ -412,7 +413,7 @@ export default function CreateExpense() {
             <div className="rounded-2xl bg-slate-50 p-4">
               <label htmlFor="employee" className="label flex items-center gap-2">
                 <UserRound className="size-4 text-slate-500" />
-                Pour quel employé ?
+                Pour qui est cette note ?
               </label>
               <select
                 id="employee"
@@ -425,15 +426,20 @@ export default function CreateExpense() {
                 disabled={busy || loadingEmployees}
                 required
               >
-                <option value="">{loadingEmployees ? "Chargement..." : "Sélectionner un employé"}</option>
+                <option value="">{loadingEmployees ? "Chargement..." : "Sélectionner"}</option>
+                <option value="self">Moi-même ({user?.name})</option>
                 {employees.map((emp) => (
                   <option key={emp._id} value={emp._id}>
-                    {emp.name} ({emp.email})
+                    {emp.name} ({emp.email}){emp.role === "manager" ? " · Manager" : ""}
                   </option>
                 ))}
               </select>
               <p className="hint">
-                En tant que manager, la note sera <strong className="font-semibold text-slate-700">validée automatiquement</strong>.
+                {forSelf && !isSelfValidated(user) ? (
+                  <>Votre note sera <strong className="font-semibold text-slate-700">validée par le patron</strong>.</>
+                ) : (
+                  <>La note sera <strong className="font-semibold text-slate-700">validée automatiquement</strong>.</>
+                )}
               </p>
             </div>
           )}
@@ -539,7 +545,7 @@ export default function CreateExpense() {
               type="submit"
               disabled={!canSubmitManual}
               className="btn btn-primary"
-              title={isManager && !selectedEmployeeId ? "Sélectionnez un employé" : undefined}
+              title={isManager && !selectedEmployeeId ? "Indiquez pour qui est la note" : undefined}
             >
               {loading ? (
                 <>

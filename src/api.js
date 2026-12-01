@@ -47,4 +47,35 @@ export async function openReceipt(expenseId) {
   }
 }
 
+// Télécharge l'export des notes (format "csv" ou "pdf").
+// params : { dateFrom?, dateTo?, status? } ; filename : nom du fichier proposé.
+export async function downloadExport(format, params, filename) {
+  try {
+    const res = await API.get("/expenses/export", {
+      params: { format, ...params },
+      responseType: "blob",
+      timeout: 60000,
+    });
+    const url = URL.createObjectURL(res.data);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (err) {
+    // en mode blob, le message d'erreur JSON arrive sous forme de Blob
+    const data = err.response?.data;
+    if (data instanceof Blob) {
+      try {
+        err.response.data = JSON.parse(await data.text());
+      } catch {
+        /* réponse non JSON : on garde l'erreur telle quelle */
+      }
+    }
+    throw err;
+  }
+}
+
 export default API;
