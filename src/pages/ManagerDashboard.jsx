@@ -44,6 +44,7 @@ import { ROLE_LABELS, canReimburse, canValidateFor, isCompanyLead } from "../uti
 
 
 const PAGE_SIZE = 50;
+const STATUSES = ["pending", "approved", "rejected", "reimbursed"];
 
 export default function ManagerDashboard() {
   const { user, refreshMe } = useAuth();
@@ -121,9 +122,10 @@ export default function ManagerDashboard() {
   };
 
   // skip > 0 : charge la page suivante à la suite de la liste
-  const fetchExpensesByStatus = async (status, { skip = 0 } = {}) => {
+  // quiet : chargement en arrière-plan (onglets non affichés), sans indicateur de chargement
+  const fetchExpensesByStatus = async (status, { skip = 0, quiet = false } = {}) => {
     const append = skip > 0;
-    const setBusy = append ? setLoadingMore : setLoadingExpenses;
+    const setBusy = quiet ? () => {} : append ? setLoadingMore : setLoadingExpenses;
     try {
       setError("");
       setBusy(true);
@@ -184,7 +186,11 @@ export default function ManagerDashboard() {
     if (!isManager) return;
     fetchCompany();
     fetchEmployees();
-    fetchExpensesByStatus("pending");
+    // l'onglet actif (« En attente » à l'arrivée) est chargé par l'effet ci-dessous ; les autres en arrière-plan
+    // pour que leurs compteurs (et le KPI « Validées ») soient justes dès l'arrivée
+    STATUSES.filter((s) => s !== "pending").forEach((s) =>
+      fetchExpensesByStatus(s, { quiet: true })
+    );
   }, [isManager]);
 
   useEffect(() => {
@@ -195,7 +201,9 @@ export default function ManagerDashboard() {
   const refreshAll = () => {
     fetchCompany();
     fetchEmployees();
-    fetchExpensesByStatus(activeStatus);
+    STATUSES.forEach((s) =>
+      fetchExpensesByStatus(s, { quiet: s !== activeStatus })
+    );
   };
 
   const handleCopy = async () => {
